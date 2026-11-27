@@ -393,12 +393,15 @@ def fetch_epias(username, password, date_str, job_id):
     session = requests.Session()
     session.headers.update({"User-Agent": "SantralMatik-WEB/1.0"})
     tgt = None
+    diagnostic_stage = "başlangıç"
 
     try:
+        diagnostic_stage = "TGT giriş bileti"
         set_progress(job_id, 2, "EPİAŞ sunucusuna bağlanılıyor...", "Giriş bileti alınıyor...")
         tgt = get_tgt(username, password)
 
         set_progress(job_id, 8, "EPİAŞ bağlantısı kuruldu.", "Kimlik doğrulama tamamlandı.")
+        diagnostic_stage = "santral listesi"
         set_progress(job_id, 12, "Santral listesi alınıyor...", "EPİAŞ santral listesi hazırlanıyor...")
 
         plants = get_plants(tgt, session)
@@ -420,6 +423,7 @@ def fetch_epias(username, password, date_str, job_id):
                 f"Santral grubu {group_no}/{total_groups} alınıyor...",
             )
 
+            diagnostic_stage = f"üretim verisi grubu {group_no}/{total_groups}"
             response = get_generation(session, tgt, date_str, ids, group_no)
             if response.status_code != 200:
                 raise RuntimeError(f"EPİAŞ üretim verisi alınamadı. Grup {group_no}.")
@@ -511,6 +515,7 @@ def fetch_epias(username, password, date_str, job_id):
             f"{len(plants_out)} üretim kaydı hazırlandı.",
         )
 
+        diagnostic_stage = "ulusal tüketim verisi"
         load = get_national_load(tgt, session)
 
         # Arama kutusu yalnızca o gün üretim kaydı dönen santrallere bağlı kalmasın.
@@ -557,6 +562,15 @@ def fetch_epias(username, password, date_str, job_id):
 
         set_progress(job_id, 100, "Veriler hazır.", "EPİAŞ verileri başarıyla işlendi.")
         return result
+
+    except Exception as exc:
+        # Yalnızca aşama ve hata sınıfı kaydedilir. E-posta, parola, TGT,
+        # istek gövdesi ve EPİAŞ'ın ham hata yanıtı kesinlikle loglanmaz.
+        print(
+            f"[EPİAŞ_DIAG] stage={diagnostic_stage} error={type(exc).__name__}",
+            flush=True,
+        )
+        raise
 
     finally:
         # Python'da değişkeni silmek fiziksel belleği anında sıfırlama garantisi vermez;
