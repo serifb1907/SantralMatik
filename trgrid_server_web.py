@@ -65,6 +65,11 @@ START_TIME = time.time()
 STATS = {"active": 0}
 STATS_LOCK = threading.Lock()
 
+# Geçici, yalnızca sabit EPİAŞ adreslerini sınayan teşhis uç noktası için IP limiti.
+CONNECTIVITY_TEST_LOCK = threading.Lock()
+CONNECTIVITY_TEST_LAST = {}
+CONNECTIVITY_TEST_INTERVAL = 60
+
 
 def bump_active(n):
     with STATS_LOCK:
@@ -702,6 +707,79 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path == "/api/epias-connectivity-test":
+            # Bu test hiçbir kullanıcı adı, parola veya TGT kullanmaz.
+            # Yalnızca iki sabit EPİAŞ hostuna boş GET/POST istekleri gönderir.
+            client_ip = get_client_ip(self)
+            now = time.time()
+            with CONNECTIVITY_TEST_LOCK:
+                last = CONNECTIVITY_TEST_LAST.get(client_ip, 0)
+                if now - last < CONNECTIVITY_TEST_INTERVAL:
+                    wait_seconds = int(CONNECTIVITY_TEST_INTERVAL - (now - last)) + 1
+                    return self._json({
+                        "error": "Bu test kısa süre önce çalıştırıldı.",
+                        "retryAfterSeconds": wait_seconds,
+                    }, 429)
+                CONNECTIVITY_TEST_LAST[client_ip] = now
+                # Bellekte sınırsız IP kaydı birikmesini önle.
+                if len(CONNECTIVITY_TEST_LAST) > 500:
+                    cutoff = now - CONNECTIVITY_TEST_INTERVAL
+                    for ip, stamp in list(CONNECTIVITY_TEST_LAST.items()):
+                        if stamp < cutoff:
+                            CONNECTIVITY_TEST_LAST.pop(ip, None)
+
+            results = {}
+            for host in ("giris.epias.com.tr", "cas.epias.com.tr"):
+                host_result = {}
+                url = f"https://{host}/cas/v1/tickets"
+                for method in ("GET", "POST"):
+                    started = time.monotonic()
+                    try:
+                        if method == "GET":
+                            response = requests.get(
+                                url,
+                                headers={"Accept": "text/plain", "User-Agent": "SantralMatik-Diagnostic/1.0"},
+                                timeout=(5, 8),
+                                allow_redirects=False,
+                            )
+                        else:
+                            # Boş form; kesinlikle kimlik bilgisi gönderilmez.
+                            response = requests.post(
+                                url,
+                                data={},
+                                headers={
+                                    "Content-Type": "application/x-www-form-urlencoded",
+                                    "Accept": "text/plain",
+                                    "User-Agent": "SantralMatik-Diagnostic/1.0",
+                                },
+                                timeout=(5, 8),
+                                allow_redirects=False,
+                            )
+                        host_result[method.lower()] = {
+                            "result": "http_response",
+                            "status": response.status_code,
+                            "elapsedMs": int((time.monotonic() - started) * 1000),
+                        }
+                    except requests.RequestException as exc:
+                        host_result[method.lower()] = {
+                            "result": type(exc).__name__,
+                            "elapsedMs": int((time.monotonic() - started) * 1000),
+                        }
+                results[host] = host_result
+                print(
+                    f"[EPİAŞ_CONNECTIVITY] host={host} "
+                    f"GET={host_result['get']['result']}:{host_result['get'].get('status', '-')} "
+                    f"POST={host_result['post']['result']}:{host_result['post'].get('status', '-')}",
+                    flush=True,
+                )
+
+            return self._json({
+                "service": "SantralMatik",
+                "test": "EPİAŞ bağlantı testi",
+                "credentialsSent": False,
+                "results": results,
+            })
 
         if path in ("/api/status", "/health"):
             # /api/status, bazı tarayıcı eklentilerinin /health yollarını filtrelemesine
